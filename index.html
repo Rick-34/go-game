@@ -92,6 +92,7 @@ hr{border:0;border-top:1px solid var(--line);margin:2px 0}
 <button class="btn" id="bUndo">悔棋</button>
 <button class="btn" id="bResign">認輸</button>
 <button class="btn pri" id="bNew">新局</button>
+<button class="btn" id="bNow" hidden>請 AI 立即落子</button>
 </div>
 <div id="scoreBox" hidden class="sec" style="padding:0">
 <p class="note">雙方虛手，進入點目：點擊死棋可標記／取消，採數子法（中國規則）計算。</p>
@@ -101,7 +102,7 @@ hr{border:0;border-top:1px solid var(--line);margin:2px 0}
 <div class="grid2">
 <label class="f">對手<select id="sOpp"><option value="ai">AI</option><option value="human">真人（同一台）</option></select></label>
 <label class="f">我執<select id="sColor"><option value="1">黑</option><option value="2">白</option></select></label>
-<label class="f">AI 每手思考<select id="sTime"><option value="1200">約 1 秒（快）</option><option value="2500" selected>約 2.5 秒</option><option value="5000">約 5 秒（較強）</option></select></label>
+<label class="f">AI 每手思考<select id="sTime"><option value="1200" selected>約 1 秒（快）</option><option value="2500">約 2.5 秒</option><option value="5000">約 5 秒（較強）</option></select></label>
 <label class="f">讓子<select id="sHandi"><option value="0">分先</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option></select></label>
 <label class="f">貼目<input id="sKomi" type="number" step="0.5" value="7.5"></label>
 </div>
@@ -166,7 +167,8 @@ function playout(b,c,st,am,ac,id,lastp){
     if(got>=0){if(am[got]!==id){am[got]=id;ac[got]=c}pass=0;lastp=got}else{pass++;lastp=-1}
     c=3-c;mv++}
   return score(b)}
-onmessage=e=>{const m=e.data,R=new Int8Array(S).fill(3);for(let i=0;i<361;i++)R[PT[i]]=m.board[i];
+onmessage=e=>{try{think(e.data)}catch(err){postMessage({error:String(err),token:e.data.token})}};
+function think(m){const R=new Int8Array(S).fill(3);for(let i=0;i<361;i++)R[PT[i]]=m.board[i];
   const c=m.toMove;let stones=0;for(const p of PT)if(R[p])stones++;
   const near=(p,d)=>{for(let dy=-d;dy<=d;dy++)for(let dx=-d;dx<=d;dx++){const v=R[p+dy*W+dx];if(v===1||v===2)return true}return false};
   const line=p=>{const x=p%W,y=(p/W)|0;return Math.min(x,y,20-x,20-y)};
@@ -186,8 +188,11 @@ onmessage=e=>{const m=e.data,R=new Int8Array(S).fill(3);for(let i=0;i<361;i++)R[
       const ln=line(p);if(stones<60){if(ln===1)bonus-=0.2;else if(ln===2)bonus-=0.08}else if(ln===1)bonus-=0.05;
       if(lp>0&&Math.max(Math.abs(lp%W-p%W),Math.abs(((lp/W)|0)-((p/W)|0)))<=2)bonus+=0.04}
     const pr=Math.max(0.02,Math.min(0.95,0.5+bonus));N[j]=AN[j]=PV;Wn[j]=AW[j]=PV*pr}
-  const t0=Date.now(),am=new Int32Array(S),ac=new Int8Array(S),B=new Int8Array(S);let it=0,real=0,tot=0;
-  while(Date.now()-t0<m.time){for(let rep=0;rep<16;rep++){it++;let best=0,bv=-1;const lt=Math.log(it+1);
+  const t0=Date.now(),am=new Int32Array(S),ac=new Int8Array(S),B=new Int8Array(S);let it=0,real=0,tot=0,lastPost=t0-150;
+  const top=()=>{let a=0;for(let j=1;j<n;j++)if(N[j]>N[a])a=j;return a};
+  while(Date.now()-t0<m.time){
+    const now=Date.now();if(now-lastPost>300){lastPost=now;const a=top(),q=cand[a];postMessage({progress:true,token:m.token,move:((q/W|0)-1)*19+(q%W-1),wr:Wn[a]/N[a],n:real})}
+    if(now-t0>m.time*0.35&&real>400){const a=top();if(N[a]-PV>0.6*real)break}for(let rep=0;rep<16;rep++){it++;let best=0,bv=-1;const lt=Math.log(it+1);
     for(let j=0;j<n;j++){const beta=Math.sqrt(1000/(3*N[j]+1000)),v=beta*AW[j]/AN[j]+(1-beta)*Wn[j]/N[j]+0.25*Math.sqrt(lt/N[j]);if(v>bv){bv=v;best=j}}
     B.set(R);const st={ko:m.ko>=0?PT[m.ko]:-1},p=cand[best];if(!play(B,p,c,st)){N[best]+=50;continue}am[p]=it;ac[p]=c;
     const s=playout(B,3-c,st,am,ac,it,p),w=(c===1?s-m.komi>0:s-m.komi<0)?1:0;
@@ -232,7 +237,12 @@ const LIB=[
 const $=id=>document.getElementById(id),sv=$('sv');
 let G=new Game(),komi=7.5,handi=0,mode='game',scoring=false,dead=new Set(),over=false,showNum=false;
 let aiColor=0,thinking=false,token=0,worker=null;
-try{worker=new Worker(URL.createObjectURL(new Blob([document.getElementById('wk').textContent],{type:'text/javascript'})));worker.onmessage=e=>aiDone(e.data)}catch(e){worker=null}
+let prog=null,watch=0,tick=0,tStart=0;
+function mkWorker(){try{worker=new Worker(URL.createObjectURL(new Blob([document.getElementById('wk').textContent],{type:'text/javascript'})));
+  worker.onmessage=e=>{const d=e.data;if(d.progress){if(d.token===token)prog=d}else if(d.error)aiFallback('error');else aiDone(d)};worker.onerror=()=>aiFallback('error')}catch(e){worker=null}}
+mkWorker();
+function stopTimers(){clearTimeout(watch);clearInterval(tick);const b=document.getElementById('bNow');if(b)b.hidden=true}
+function resetAI(){if(thinking&&worker){worker.terminate();mkWorker()}stopTimers();thinking=false;token++}
 const J={on:false,lib:null,side:1,mode:'practice',corner:'UR',flip:false,k:0,miss:0,hint:-1,bad:-1,busy:false};
 let rec=false,userLib=[];
 try{userLib=JSON.parse(localStorage.getItem('go-joseki')||'[]')}catch(e){}
@@ -280,7 +290,7 @@ function score(){
 const HP={2:[[15,3],[3,15]],3:[[15,3],[3,15],[15,15]],4:[[15,3],[3,15],[15,15],[3,3]],5:[[15,3],[3,15],[15,15],[3,3],[9,9]],6:[[15,3],[3,15],[15,15],[3,3],[3,9],[15,9]],7:[[15,3],[3,15],[15,15],[3,3],[3,9],[15,9],[9,9]],8:[[15,3],[3,15],[15,15],[3,3],[3,9],[15,9],[9,3],[9,15]],9:[[15,3],[3,15],[15,15],[3,3],[3,9],[15,9],[9,3],[9,15],[9,9]]};
 function newGame(){
   handi=+$('sHandi').value;komi=handi?0.5:(parseFloat($('sKomi').value)||0);if(handi)$('sKomi').value=0.5;
-  G=new Game();scoring=false;dead.clear();over=false;$('scoreBox').hidden=true;$('sgfOut').hidden=true;token++;thinking=false;
+  G=new Game();scoring=false;dead.clear();over=false;$('scoreBox').hidden=true;$('sgfOut').hidden=true;resetAI();
   aiColor=$('sOpp').value==='ai'?3-(+$('sColor').value):0;
   if(aiColor&&!worker){aiColor=0;$('sOpp').value='human'}
   if(handi){for(const[x,y]of HP[handi])G.b[y*N+x]=1;G.turn=2}
@@ -312,14 +322,25 @@ function maybeAI(oppPassed=false){
     const bp=G.moves.length<60&&!oppPassed?book(aiColor):-1;
     if(bp>=0){thinking=false;G.play(bp,aiColor);msg(`AI 下 ${nm(bp)}（佈局／定石）。輪到你。`);draw();return}
     const legal=[];for(let i=0;i<N*N;i++)if(!G.b[i]&&G.test(i,aiColor))legal.push(i);
-    worker.postMessage({board:G.b,toMove:aiColor,komi,legal,time:+$('sTime').value,last:G.last,ko:koPoint(),oppPassed,moveNo:G.moves.length,token:tk})},250);
+    const tm=+$('sTime').value;prog=null;tStart=Date.now();$('bNow').hidden=false;
+    tick=setInterval(()=>{if(thinking&&tk===token)msg(`AI 思考中… ${((Date.now()-tStart)/1000).toFixed(1)} 秒`)},200);
+    watch=setTimeout(()=>aiFallback('timeout'),tm+3000);
+    worker.postMessage({board:G.b,toMove:aiColor,komi,legal,time:tm,last:G.last,ko:koPoint(),oppPassed,moveNo:G.moves.length,token:tk})},250);
 }
+function quickMove(){const L=[];for(let i=0;i<N*N;i++)if(!G.b[i]&&G.test(i,aiColor))L.push(i);if(!L.length)return -1;
+  const ok=i=>{const x=i%N,y=(i/N)|0;let own=0,nb=0,near=false;for(const n of G.nb(i)){nb++;if(G.b[n]===aiColor)own++}
+    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const X=x+dx,Y=y+dy;if(X>=0&&Y>=0&&X<N&&Y<N&&G.b[Y*N+X])near=true}return near&&own<nb};
+  const P=L.filter(ok);const pool=P.length?P:L;return pool[Math.random()*pool.length|0]}
+function aiFallback(why){if(!thinking)return;const tk=token;if(worker){worker.terminate();mkWorker()}
+  const mv=prog&&prog.move>=0&&G.test(prog.move,aiColor)?prog.move:quickMove();
+  aiDone({move:mv,token:tk,wr:prog?prog.wr:null,n:prog?prog.n:0,why})}
 function aiDone(r){
-  if(r.token!==token)return;thinking=false;
+  if(r.token!==token)return;thinking=false;stopTimers();
   const pct=r.wr!=null?`AI 評估自己勝率約 ${Math.round(r.wr*100)}%（${r.n} 盤模擬）。`:'';
   if(r.resign){over=true;msg(`AI 認輸，你中盤勝！${pct}`);draw();return}
   if(r.move<0){G.pass();if(G.passes>=2){scoring=true;$('scoreBox').hidden=false;msg('AI 也虛手。請點擊死棋標記後按「確認結果」。')}else msg('AI 虛手，輪到你。你也虛手就進入點目。');draw();return}
-  if(!G.play(r.move,aiColor)){msg('AI 這手不合法，改為虛手。');G.pass()}else msg(`AI 下 ${nm(r.move)}。${pct}輪到你。`);
+  const note=r.why==='now'?'（依你的要求提前落子）':r.why==='timeout'?'（思考逾時，已改用目前最佳手）':r.why==='error'?'（AI 運算出錯，已改用簡易判斷）':'';
+  if(!G.play(r.move,aiColor)){msg('AI 這手不合法，改為虛手。');G.pass()}else msg(`AI 下 ${nm(r.move)}${note}。${pct}輪到你。`);
   draw();
 }
 const msg=t=>{$('gMsg').textContent=t};
@@ -388,7 +409,7 @@ function recSave(){
   J.lib=item;recEnd();renderList();$('jMsg').textContent=`已儲存「${name}」（${moves.length} 手），按「開始」即可練習。`;
 }
 // ---------- wiring ----------
-function setMode(m){mode=m;token++;thinking=false;$('tGame').setAttribute('aria-selected',m==='game');$('tJos').setAttribute('aria-selected',m==='jos');$('pGame').hidden=m!=='game';$('pJos').hidden=m!=='jos';
+function setMode(m){mode=m;resetAI();$('tGame').setAttribute('aria-selected',m==='game');$('tJos').setAttribute('aria-selected',m==='jos');$('pGame').hidden=m!=='game';$('pJos').hidden=m!=='jos';
   if(m==='game'){J.on=false;rec=false;$('recA').hidden=false;$('recB').hidden=true;J.hint=-1;newGame()}else{G=new Game();scoring=false;dead.clear();jInfo('選一個定石後按「開始」。練習模式下，對手的棋會自動下出；下錯會標紅叉，不會落子。');draw()}}
 $('tGame').onclick=()=>setMode('game');$('tJos').onclick=()=>setMode('jos');
 sv.addEventListener('click',e=>{const i=idxFromEvt(e);if(i<0)return;mode==='game'?gameClick(i):josClick(i)});
@@ -397,11 +418,13 @@ sv.addEventListener('pointermove',e=>{const i=idxFromEvt(e),g=gh();let col=0;
   if(i>=0&&!G.b[i]){if(mode==='game'&&!scoring&&!over)col=G.turn;else if(rec)col=G.turn;else if(mode==='jos'&&J.on&&J.mode==='practice'&&!J.busy&&J.k<J.lib.moves.length&&jm(J.k)[0]===J.side)col=J.side}
   if(col){g.setAttribute('cx',px(i%N));g.setAttribute('cy',px((i/N)|0));g.setAttribute('fill',col===1?'#000':'#fff');g.setAttribute('opacity','.45')}else g.setAttribute('opacity','0')});
 sv.addEventListener('pointerleave',()=>gh().setAttribute('opacity','0'));
-$('bPass').onclick=pass;$('bNew').onclick=newGame;
+$('bPass').onclick=pass;$('bNow').onclick=()=>aiFallback('now');
+try{const t=localStorage.getItem('go-time');if(t)$('sTime').value=t}catch(e){}
+$('sTime').onchange=e=>{try{localStorage.setItem('go-time',e.target.value)}catch(_){}};$('bNew').onclick=newGame;
 $('bUndo').onclick=()=>{if(thinking)return;if(scoring){scoring=false;dead.clear();$('scoreBox').hidden=true}over=false;token++;
   let ok=G.undo();while(ok&&aiColor&&G.turn===aiColor&&G.hist.length)G.undo();
   if(ok)msg(`已悔棋，輪到${G.turn===1?'黑':'白'}。`);draw();maybeAI()};
-$('bResign').onclick=()=>{if(over)return;const who=aiColor?3-aiColor:G.turn;over=true;token++;thinking=false;msg(`${who===1?'黑':'白'}認輸，${who===1?'白':'黑'}中盤勝。`);draw()};
+$('bResign').onclick=()=>{if(over)return;const who=aiColor?3-aiColor:G.turn;over=true;resetAI();msg(`${who===1?'黑':'白'}認輸，${who===1?'白':'黑'}中盤勝。`);draw()};
 $('bScore').onclick=finish;$('bResume').onclick=()=>{scoring=false;dead.clear();G.passes=0;$('scoreBox').hidden=true;msg(`繼續對局，輪到${G.turn===1?'黑':'白'}。`);draw();maybeAI()};
 $('sNum').onchange=e=>{showNum=e.target.checked;draw()};
 $('bSgf').onclick=async()=>{const s=sgf(),t=$('sgfOut');t.value=s;t.hidden=false;try{await navigator.clipboard.writeText(s);msg('SGF 已複製到剪貼簿。')}catch(e){t.select();msg('請從下方文字框手動複製 SGF。')}};
